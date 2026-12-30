@@ -1,0 +1,225 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and dashboard analyzer preferences",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "analyzerSpikePct": {
+          "type": "number"
+        },
+        "analyzerInflationPct": {
+          "type": "number"
+        },
+        "analyzerMinDropPct": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "theme",
+        "analyzerSpikePct",
+        "analyzerInflationPct",
+        "analyzerMinDropPct",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackedProduct": {
+      "title": "TrackedProduct",
+      "description": "Marketplace product tracked by a specific user",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "marketplace": {
+          "type": "string",
+          "enum": ["ozon", "wb", "yandex"]
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "url": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500,
+          "pattern": "^https://.*"
+        },
+        "scrapeMode": {
+          "type": "string",
+          "enum": ["fast_http", "playwright_js"]
+        },
+        "currentPrice": {
+          "type": "number"
+        },
+        "claimedOldPrice": {
+          "type": "number"
+        },
+        "targetPrice": {
+          "type": "number"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": ["buy", "wait", "avoid"]
+        },
+        "isFakeDiscount": {
+          "type": "boolean"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "marketplace",
+        "sku",
+        "title",
+        "category",
+        "url",
+        "scrapeMode",
+        "currentPrice",
+        "claimedOldPrice",
+        "targetPrice",
+        "verdict",
+        "isFakeDiscount",
+        "paused",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlertRule": {
+      "title": "AlertRule",
+      "description": "Price drop alert rule linked to a tracked product",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "marketplace": {
+          "type": "string",
+          "enum": ["ozon", "wb", "yandex"]
+        },
+        "targetPrice": {
+          "type": "number"
+        },
+        "triggeredPrice": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "triggered", "paused"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "productId",
+        "productTitle",
+        "marketplace",
+        "targetPrice",
+        "triggeredPrice",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and analyzer preference settings"
+    },
+    "/users/{userId}/tracked/{productId}": {
+      "schema": { "$ref": "#/entities/TrackedProduct" },
+      "description": "Owner-only tracked marketplace products"
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertRule" },
+      "description": "Owner-only price alert rules linked to tracked products"
+    }
+  }
+}

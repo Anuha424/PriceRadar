@@ -1,0 +1,6 @@
+{
+  "name": "ПрайсРадар",
+  "description": "Платформа мониторинга цен на Ozon, Wildberries и Яндекс Маркете с SSE-обновлениями, детекцией фейковых скидок, графиками Chart.js и пакетом исходников Go/Python.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
