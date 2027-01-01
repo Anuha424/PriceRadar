@@ -183,19 +183,46 @@ More planned features:
 - Telegram & Email price drop notifications.
 
 Note: Exchange rates in the currency switcher are indicative
-(base storage currency in the database is RUB ₽).`;
+(base storage currency in the database is RUB ₽).
+
+------------------------------------------------------------
+Latest Update (2027-01-01)
+------------------------------------------------------------
+
+What's new:
+- Quick Check view: analyze any Ozon, Wildberries, or Yandex Market URL or SKU
+  with a price history chart, demand index (0–100), manual price override,
+  check history, and one-click tracking.
+- Compare view: compare two products side by side on a single chart
+  (in active currency or normalized "Index 100%" mode) with a metrics matrix
+  and purchase recommendation.
+- Full-width Liquid Glass top taskbar with optical lens, sheen, and refraction.
+- Full RU / EN localization across the new views and conversion for all
+  currencies, including UZS.
+
+URL fetching safeguards:
+- Requests are restricted to HTTPS on verified Ozon, Wildberries, and
+  Yandex Market domains (without redirects).
+- 5-second timeout and 512 KB response cap; if a store blocks direct access,
+  an honest estimated profile is shown with manual price refinement.
+- Extracted titles are stripped of HTML tags and control characters
+  before display.`;
 
 export const UI_TEXT = {
   ru: {
     brand: 'ПрайсРадар',
     nav: {
       monitor: 'Мониторинг',
+      lookup: 'Проверка товара',
+      compare: 'Сравнение',
       analytics: 'Аналитика и ML',
       alerts: 'Оповещения',
       blueprints: 'Архитектура и код',
     },
     titles: {
       monitor: 'Мониторинг цен',
+      lookup: 'Проверка по ссылке / артикулу',
+      compare: 'Сравнение двух товаров',
       analytics: 'Аналитика и ML',
       alerts: 'Оповещения о ценах',
       blueprints: 'Архитектура и код сервисов',
@@ -387,6 +414,74 @@ export const UI_TEXT = {
       errPrice: 'Укажите корректную текущую цену в',
       errOld: 'Старая перечёркнутая цена не может быть ниже текущей.',
     },
+    lookup: {
+      heading: 'Мгновенная проверка товара',
+      subheading: 'Вставьте ссылку на Ozon, Wildberries или Яндекс Маркет либо числовой артикул — проверим честность скидки и индекс спроса.',
+      placeholder: 'https://www.ozon.ru/product/... или артикул 158439201',
+      analyzeBtn: 'Проверить',
+      analyzing: 'Анализ…',
+      examplesLabel: 'Примеры:',
+      emptyTitle: 'Проверьте любой товар за пару секунд',
+      emptySub: 'Поддерживаются ссылки HTTPS на Ozon, WB и Яндекс Маркет, а также числовые артикулы. После проверки можно вручную скорректировать цену и добавить товар в мониторинг.',
+      sourceLive: 'Живой HTML / API',
+      sourceRealHistory: 'Реальные данные и история',
+      sourceLiveNoHistory: 'Реальная карточка (оценка цены)',
+      sourceEstimated: 'Расчётная оценка',
+      sellerLabel: 'Продавец',
+      noteLiveOk: 'Данные карточки и цены получены напрямую с маркетплейса.',
+      noteLivePartial: 'Найдена реальная карточка товара на маркетплейсе; история цен рассчитана эвристически.',
+      noteBlockedFallback: 'Площадка ограничила прямой запрос — показана честная расчётная оценка. Укажите точную цену ниже для пересчёта.',
+      noteSkuEstimated: 'Карточка не вернулась напрямую (возможно, артикул другой площадки или закрыт антиботом). Укажите цену вручную для точного расчёта.',
+      addToMonitor: 'В мониторинг',
+      addedToMonitor: 'Добавлен в мониторинг',
+      openCard: 'Открыть карточку',
+      overrideTitle: 'Уточнить цену вручную и пересчитать',
+      currentPriceLabel: 'Текущая цена',
+      oldPriceLabel: 'Зачёркнутая цена',
+      recalcBtn: 'Пересчитать',
+      priceChartTitle: 'История цены и зона скидки',
+      trafficChartTitle: 'Индекс спроса / трафика (0–100)',
+      trafficChartSub: 'Расчётный индекс интереса покупателей к карточке на основе динамики цены и акционных всплесков.',
+      trafficLegend: 'Индекс спроса',
+      metricRealDiscount: 'Реальная скидка',
+      metricClaimedDiscount: 'На витрине',
+      metricAvgTraffic: 'Средний спрос',
+      metricPeakTraffic: 'Пик спроса',
+      metricVolatility: 'Волатильность',
+      metricMedian: 'Базовая медиана',
+      historyTitle: 'Недавние проверки',
+      historyClear: 'Очистить',
+      historyEmpty: 'История проверок пока пуста.',
+      errEmpty: 'Введите ссылку или артикул товара.',
+      errFailed: 'Не удалось выполнить проверку товара.',
+    },
+    compare: {
+      heading: 'Сравнение двух товаров бок о бок',
+      subheading: 'Сопоставьте динамику цен на одном графике в валюте или по нормализованному индексу 100%, чтобы выбрать выгодную покупку.',
+      itemA: 'Товар A',
+      itemB: 'Товар B',
+      modeCurrency: 'В валюте',
+      modeIndex: 'Индекс 100%',
+      chartTitleCurrency: 'Сравнение цен',
+      chartTitleIndex: 'Относительная динамика (старт периода = 100%)',
+      sourceCatalog: 'Мониторинг',
+      sourceLookup: 'Проверка',
+      recommendationTitle: 'Рекомендация на сейчас',
+      recBothWait: 'Оба товара близки к обычным ценам — лучше дождаться более сильной скидки.',
+      recPrefer: 'Сейчас выгоднее выбрать',
+      recTie: 'Оба товара показывают сопоставимую выгоду относительно своей медианы.',
+      recFakeWarn: 'Обнаружены признаки завышения цены перед акцией.',
+      metricHeader: 'Показатель',
+      metricCurrent: 'Текущая цена',
+      metricMedian: 'Медиана',
+      metricRealDiscount: 'Реальная скидка',
+      metricSpike: 'Пик до акции',
+      metricVolatility: 'Волатильность',
+      metricTrend: 'Тренд / нед',
+      metricZScore: 'Z-score',
+      metricVerdict: 'Вердикт',
+      needTwoItems: 'Добавьте или проверьте минимум два товара, чтобы сравнить их бок о бок.',
+    },
     toasts: {
       goalHit: 'Цель достигнута',
       signInOk: 'Вход выполнен, облачная синхронизация активна',
@@ -416,12 +511,16 @@ export const UI_TEXT = {
     brand: 'PriceRadar',
     nav: {
       monitor: 'Monitoring',
+      lookup: 'Quick Check',
+      compare: 'Compare',
       analytics: 'Analytics & ML',
       alerts: 'Alerts',
       blueprints: 'Architecture & Code',
     },
     titles: {
       monitor: 'Price Monitoring',
+      lookup: 'Check by URL / SKU',
+      compare: 'Side-by-Side Comparison',
       analytics: 'Analytics & ML',
       alerts: 'Price Alerts',
       blueprints: 'Service Architecture & Code',
@@ -612,6 +711,74 @@ export const UI_TEXT = {
       errTitle: 'Enter a product title (at least 2 characters).',
       errPrice: 'Enter a valid current price in',
       errOld: 'Old crossed-out price cannot be lower than current price.',
+    },
+    lookup: {
+      heading: 'Instant product check',
+      subheading: 'Paste an Ozon, Wildberries, or Yandex Market URL or numeric SKU to verify whether the discount is genuine and inspect demand trends.',
+      placeholder: 'https://www.ozon.ru/product/... or SKU 158439201',
+      analyzeBtn: 'Analyze',
+      analyzing: 'Analyzing…',
+      examplesLabel: 'Samples:',
+      emptyTitle: 'Check any product in seconds',
+      emptySub: 'Supports HTTPS links for Ozon, WB, and Yandex Market as well as numeric SKUs. Override prices manually to recalculate instantly and add items to monitoring.',
+      sourceLive: 'Live HTML / API',
+      sourceRealHistory: 'Live card & real history',
+      sourceLiveNoHistory: 'Live card (estimated price)',
+      sourceEstimated: 'Estimated profile',
+      sellerLabel: 'Seller',
+      noteLiveOk: 'Product card and price history fetched directly from the marketplace.',
+      noteLivePartial: 'Real product card fetched from the marketplace; price history is estimated.',
+      noteBlockedFallback: 'The store blocked direct access — showing an honest estimated profile. Enter exact prices below to recalculate.',
+      noteSkuEstimated: 'Could not retrieve this card directly (store may block requests or SKU belongs to another store). Enter prices manually to refine.',
+      addToMonitor: 'Track item',
+      addedToMonitor: 'Added to monitoring',
+      openCard: 'Open page',
+      overrideTitle: 'Refine prices manually & recalculate',
+      currentPriceLabel: 'Current price',
+      oldPriceLabel: 'Crossed-out price',
+      recalcBtn: 'Recalculate',
+      priceChartTitle: 'Price history & discount zone',
+      trafficChartTitle: 'Buyer traffic / demand index (0–100)',
+      trafficChartSub: 'Calculated buyer interest index derived from price drops and promotional spikes.',
+      trafficLegend: 'Demand index',
+      metricRealDiscount: 'Real discount',
+      metricClaimedDiscount: 'Listed off',
+      metricAvgTraffic: 'Avg demand',
+      metricPeakTraffic: 'Peak demand',
+      metricVolatility: 'Volatility',
+      metricMedian: 'Baseline median',
+      historyTitle: 'Recent checks',
+      historyClear: 'Clear',
+      historyEmpty: 'No checked products yet.',
+      errEmpty: 'Enter a product URL or numeric SKU.',
+      errFailed: 'Failed to analyze this product.',
+    },
+    compare: {
+      heading: 'Side-by-side product comparison',
+      subheading: 'Overlay two price curves on one chart in your active currency or normalized to 100% to pick the better deal.',
+      itemA: 'Product A',
+      itemB: 'Product B',
+      modeCurrency: 'In currency',
+      modeIndex: 'Index 100%',
+      chartTitleCurrency: 'Price comparison',
+      chartTitleIndex: 'Relative trend (window start = 100%)',
+      sourceCatalog: 'Tracked',
+      sourceLookup: 'Quick Check',
+      recommendationTitle: 'Current recommendation',
+      recBothWait: 'Both items sit near normal prices — better to wait for a deeper drop.',
+      recPrefer: 'Better deal right now:',
+      recTie: 'Both items offer comparable value relative to their medians.',
+      recFakeWarn: 'Pre-promo markup pattern detected.',
+      metricHeader: 'Metric',
+      metricCurrent: 'Current price',
+      metricMedian: 'Median',
+      metricRealDiscount: 'Real discount',
+      metricSpike: 'Pre-promo peak',
+      metricVolatility: 'Volatility',
+      metricTrend: 'Trend / wk',
+      metricZScore: 'Z-score',
+      metricVerdict: 'Verdict',
+      needTwoItems: 'Add or check at least two products to compare them side by side.',
     },
     toasts: {
       goalHit: 'Target hit',

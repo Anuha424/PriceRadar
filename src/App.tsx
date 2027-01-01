@@ -11,6 +11,7 @@ import {
   Bell,
   Code2,
   ExternalLink,
+  GitCompareArrows,
   LogIn,
   LogOut,
   Menu,
@@ -19,6 +20,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ScanSearch,
   Search,
   Sun,
   Trash2,
@@ -32,6 +34,7 @@ import {
   type AnalyzerParams,
   type BlueprintFile,
   type CollectorStatus,
+  type LookupResult,
   type Marketplace,
   type PriceEventLog,
   type ScrapeMode,
@@ -42,6 +45,8 @@ import { AddProductModal } from './components/AddProductModal.tsx';
 import { AlertsView } from './components/AlertsView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { BlueprintsView } from './components/BlueprintsView.tsx';
+import { CompareView } from './components/CompareView.tsx';
+import { LookupView } from './components/LookupView.tsx';
 import { PriceChart } from './components/PriceChart.tsx';
 import { auth, googleProvider } from './lib/firebase.ts';
 import {
@@ -80,10 +85,12 @@ import {
   UI_TEXT,
 } from './lib/i18n.ts';
 
-type NavTab = 'monitor' | 'analytics' | 'alerts' | 'blueprints';
+type NavTab = 'monitor' | 'lookup' | 'compare' | 'analytics' | 'alerts' | 'blueprints';
 
 const NAV_ORDER: Array<{ id: NavTab; icon: typeof Activity }> = [
   { id: 'monitor', icon: Activity },
+  { id: 'lookup', icon: ScanSearch },
+  { id: 'compare', icon: GitCompareArrows },
   { id: 'analytics', icon: BarChart3 },
   { id: 'alerts', icon: Bell },
   { id: 'blueprints', icon: Code2 },
@@ -126,6 +133,20 @@ function readInitialLang(): Lang {
   return 'ru';
 }
 
+const LOOKUP_HISTORY_KEY = 'priceradar_lookup_history';
+
+function readInitialLookupHistory(): LookupResult[] {
+  try {
+    const raw = localStorage.getItem(LOOKUP_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 12) as LookupResult[];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('monitor');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -136,6 +157,7 @@ export default function App() {
   const [patchText, setPatchText] = useState<string>('');
 
   const [products, setProducts] = useState<AnalyzedProduct[]>([]);
+  const [lookupHistory, setLookupHistory] = useState<LookupResult[]>(readInitialLookupHistory);
   const [events, setEvents] = useState<PriceEventLog[]>([]);
   const [blueprints, setBlueprints] = useState<BlueprintFile[]>([]);
   const [alerts, setAlerts] = useState<AlertRule[]>([]);
@@ -211,6 +233,30 @@ export default function App() {
       // ignore storage errors
     }
   }, [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOOKUP_HISTORY_KEY, JSON.stringify(lookupHistory.slice(0, 12)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [lookupHistory]);
+
+  const handleSaveLookupHistory = useCallback((item: LookupResult) => {
+    setLookupHistory((prev) => {
+      const filtered = prev.filter((p) => p.id !== item.id);
+      return [item, ...filtered].slice(0, 12);
+    });
+  }, []);
+
+  const handleClearLookupHistory = useCallback(() => {
+    setLookupHistory([]);
+  }, []);
+
+  const existingProductKeys = useMemo(
+    () => new Set(products.map((p) => `${p.marketplace}:${p.sku}`)),
+    [products],
+  );
 
   const openPatchesModal = useCallback(async () => {
     setPatchModalOpen(true);
@@ -847,20 +893,17 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Floating Liquid Glass Header */}
-        <div className="sticky top-0 z-30 px-4 sm:px-6 pt-3 pb-1 pointer-events-none">
-          <header className="pointer-events-auto relative h-14 px-3.5 sm:px-4 rounded-2xl overflow-hidden backdrop-blur-2xl backdrop-saturate-150 bg-white/62 dark:bg-[#111827]/60 border border-white/80 dark:border-white/15 shadow-[0_10px_32px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,0.92)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center justify-between gap-3">
-            {/* Specular sheen layers */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-white/95 dark:via-white/40 to-transparent"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/45 via-transparent to-blue-500/[0.04] dark:from-white/[0.08] dark:via-transparent dark:to-blue-400/[0.07]"
-            />
+        {/* Full-width Liquid Glass Top Taskbar */}
+        <header className="sticky top-0 z-30 w-full h-14 px-4 sm:px-6 liquid-glass-bar overflow-hidden flex items-center justify-between gap-3">
+          {/* Optical lens and specular sheen overlays */}
+          <div className="liquid-glass-lens" aria-hidden="true" />
+          <div className="liquid-glass-sheen" aria-hidden="true" />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/95 dark:via-white/35 to-transparent"
+          />
 
-            <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+          <div className="relative z-10 flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -963,10 +1006,9 @@ export default function App() {
               >
                 <Plus className="w-4 h-4" />
                 <span className="hidden sm:inline">{t.header.addProduct}</span>
-              </button>
-            </div>
-          </header>
-        </div>
+            </button>
+          </div>
+        </header>
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 pt-4 max-w-[1440px] w-full mx-auto space-y-6">
@@ -1449,6 +1491,27 @@ export default function App() {
                 )}
               </section>
             </>
+          ) : activeTab === 'lookup' ? (
+            <LookupView
+              params={params}
+              theme={theme}
+              currency={currency}
+              lang={lang}
+              history={lookupHistory}
+              existingProductKeys={existingProductKeys}
+              onSaveHistory={handleSaveLookupHistory}
+              onClearHistory={handleClearLookupHistory}
+              onAddToMonitor={handleAddProduct}
+            />
+          ) : activeTab === 'compare' ? (
+            <CompareView
+              products={products}
+              lookupHistory={lookupHistory}
+              params={params}
+              theme={theme}
+              currency={currency}
+              lang={lang}
+            />
           ) : activeTab === 'analytics' ? (
             <AnalyticsView
               products={products}

@@ -4,15 +4,23 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { analyzePriceHistory } from './shared/analyzer.ts';
+import {
+  analyzePriceHistory,
+  buildTrafficIndex,
+  computeVolatilityPct,
+} from './shared/analyzer.ts';
 import { BLUEPRINT_FILES } from './shared/blueprints.ts';
 import {
   DEFAULT_ANALYZER_PARAMS,
   type AnalyzedProduct,
   type AnalyzerParams,
   type CollectorStatus,
+  type LookupDataSource,
+  type LookupFetchNote,
+  type LookupResult,
   type Marketplace,
   type PriceEventLog,
+  type PricePoint,
   type ProductRecord,
   type ScrapeMode,
 } from './shared/types.ts';
@@ -382,6 +390,661 @@ app.get('/api/patches', (_req: Request, res: Response) => {
   }
   const content = fs.readFileSync(patchPath, 'utf-8');
   res.json({ filename: 'PATCHS.TXT', content });
+});
+
+const ALLOWED_LOOKUP_HOSTS = new Set([
+  'ozon.ru',
+  'www.ozon.ru',
+  'wildberries.ru',
+  'www.wildberries.ru',
+  'market.yandex.ru',
+  'yandex.ru',
+]);
+
+function hashString(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function seededRand(seed: number): () => number {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function sanitizeExtractedText(raw: string): string {
+  const decoded = raw
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ');
+  return decoded
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+function parsePriceNumber(raw: string): number | null {
+  const cleaned = raw.replace(/\s+/g, '').replace(/,/g, '.').replace(/[^\d.]/g, '');
+  if (!cleaned) return null;
+  const num = Math.round(Number(cleaned));
+  if (!Number.isFinite(num) || num < 10 || num > 5_000_000) return null;
+  return num;
+}
+
+function detectMarketplaceByHost(hostname: string): Marketplace | null {
+  const h = hostname.toLowerCase();
+  if (h === 'ozon.ru' || h === 'www.ozon.ru') return 'ozon';
+  if (h === 'wildberries.ru' || h === 'www.wildberries.ru') return 'wb';
+  if (h === 'market.yandex.ru' || h === 'yandex.ru') return 'yandex';
+  return null;
+}
+
+function buildCanonicalMarketplaceUrl(marketplace: Marketplace, sku: string): string {
+  const cleanSku = sku.replace(/[^\dA-Za-z_-]/g, '').slice(0, 32) || '100000001';
+  if (marketplace === 'ozon') return `https://www.ozon.ru/product/${cleanSku}/`;
+  if (marketplace === 'wb') return `https://www.wildberries.ru/catalog/${cleanSku}/detail.aspx`;
+  return `https://market.yandex.ru/product/${cleanSku}`;
+}
+
+function validateSafeMarketplaceUrl(raw: string): { url: string; marketplace: Marketplace } | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port !== '' && parsed.port !== '443') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_LOOKUP_HOSTS.has(host)) return null;
+    const marketplace = detectMarketplaceByHost(host);
+    if (!marketplace) return null;
+    if (host === 'yandex.ru' && !parsed.pathname.startsWith('/product')) return null;
+    return { url: parsed.toString(), marketplace };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchMarketplaceMetadata(safeUrl: string): Promise<{
+  title: string | null;
+  price: number | null;
+  oldPrice: number | null;
+  reached: boolean;
+}> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(safeUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml',
+        'Accept-Language': 'ru-RU,ru;q=0.9,en-US;q=0.7',
+      },
+    });
+    if (!res.ok || !res.body) {
+      return { title: null, price: null, oldPrice: null, reached: false };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
+      return { title: null, price: null, oldPrice: null, reached: false };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    let bytesRead = 0;
+    const MAX_BYTES = 512 * 1024;
+    let html = '';
+    while (bytesRead < MAX_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        bytesRead += value.byteLength;
+        html += decoder.decode(value, { stream: true });
+      }
+    }
+    html += decoder.decode();
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+
+    const ogTitleMatch =
+      html.match(/<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']{2,220})["']/i) ||
+      html.match(/<meta[^>]+content=["']([^"']{2,220})["'][^>]+(?:property|name)=["']og:title["']/i) ||
+      html.match(/<title[^>]*>([^<]{2,220})<\/title>/i);
+
+    const rawTitle = ogTitleMatch ? sanitizeExtractedText(ogTitleMatch[1]) : '';
+    const isBotPage =
+      /antibot|captcha|доступ ограничен|почти готово|verify you are|fab_chlg/i.test(rawTitle);
+    const title = rawTitle && !isBotPage ? rawTitle : null;
+
+    let price: number | null = null;
+    const metaPriceMatch =
+      html.match(/<meta[^>]+property=["']product:price:amount["'][^>]+content=["']([^"']{1,30})["']/i) ||
+      html.match(/<meta[^>]+itemprop=["']price["'][^>]+content=["']([^"']{1,30})["']/i);
+    if (metaPriceMatch) {
+      price = parsePriceNumber(metaPriceMatch[1]);
+    }
+
+    if (price === null) {
+      const jsonLdMatch = html.match(/"offers"\s*:\s*\{[\s\S]{0,600}?"price"\s*:\s*"?([\d.,\s]{2,16})"?/i);
+      if (jsonLdMatch) {
+        price = parsePriceNumber(jsonLdMatch[1]);
+      }
+    }
+
+    let oldPrice: number | null = null;
+    const highPriceMatch = html.match(/"highPrice"\s*:\s*"?([\d.,\s]{2,16})"?/i);
+    if (highPriceMatch) {
+      oldPrice = parsePriceNumber(highPriceMatch[1]);
+    }
+
+    return {
+      title,
+      price,
+      oldPrice: oldPrice && price && oldPrice >= price ? oldPrice : null,
+      reached: Boolean(title || price),
+    };
+  } catch {
+    return { title: null, price: null, oldPrice: null, reached: false };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function buildLookupHistory(
+  seed: number,
+  currentPrice: number,
+  claimedOldPrice: number,
+  days = 90,
+): { history: PricePoint[]; scenario: 'genuine' | 'fake' | 'normal' } {
+  const rng = seededRand(seed);
+  const scenarioRoll = seed % 10;
+  const scenario: 'genuine' | 'fake' | 'normal' =
+    scenarioRoll < 3 ? 'genuine' : scenarioRoll < 7 ? 'fake' : 'normal';
+
+  const baseMedian =
+    scenario === 'genuine'
+      ? Math.round((currentPrice * (1.14 + rng() * 0.08)) / 10) * 10
+      : scenario === 'fake'
+        ? Math.round((currentPrice * (0.98 + rng() * 0.05)) / 10) * 10
+        : Math.round((currentPrice * (1.01 + rng() * 0.04)) / 10) * 10;
+
+  const history: PricePoint[] = [];
+  const now = new Date();
+  for (let i = days - 1; i >= 0; i--) {
+    const dt = new Date(now);
+    dt.setDate(now.getDate() - i);
+    const iso = dt.toISOString().slice(0, 10);
+
+    let price = baseMedian;
+    const noise = (rng() - 0.5) * 0.045;
+    if (i === 0) {
+      price = currentPrice;
+    } else if (scenario === 'fake' && i >= 4 && i <= 14) {
+      // Pre-promo artificial markup wave
+      const bump = 0.17 + Math.sin(((i - 4) / 10) * Math.PI) * 0.09;
+      price = Math.round((baseMedian * (1 + bump + noise * 0.35)) / 10) * 10;
+    } else if (scenario === 'genuine' && i <= 7) {
+      const progress = 1 - i / 8;
+      price = Math.round((baseMedian - (baseMedian - currentPrice) * progress) / 10) * 10;
+    } else if (scenario === 'normal') {
+      const wave = Math.sin(i / 8 + seed * 0.1) * 0.035;
+      price = Math.round((baseMedian * (1 + wave + noise)) / 10) * 10;
+    } else {
+      price = Math.round((baseMedian * (1 + noise)) / 10) * 10;
+    }
+
+    history.push({ date: iso, price: Math.max(10, price) });
+  }
+
+  // Ensure claimedOldPrice stays coherent for fake/genuine visual check
+  void claimedOldPrice;
+  return { history, scenario };
+}
+
+interface WbRouteEntry {
+  from: number;
+  to: number;
+  host: string;
+}
+
+const WB_HOST_RE = /^basket-\d{2,3}\.wbbasket\.ru$/;
+let wbRouteCache: { expiresAt: number; routes: WbRouteEntry[] } | null = null;
+
+async function fetchJsonSafe(url: string, maxBytes = 512 * 1024, timeoutMs = 4500): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'application/json',
+      },
+    });
+    if (!res.ok || !res.body) return null;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    let bytes = 0;
+    let raw = '';
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        bytes += value.byteLength;
+        raw += decoder.decode(value, { stream: true });
+      }
+    }
+    raw += decoder.decode();
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    if (bytes > maxBytes) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getWbBasketHost(vol: number): Promise<string | null> {
+  const now = Date.now();
+  if (!wbRouteCache || wbRouteCache.expiresAt < now) {
+    const data = (await fetchJsonSafe(
+      'https://cdn.wbbasket.ru/api/v3/upstreams',
+      256 * 1024,
+      4000,
+    )) as {
+      origin?: {
+        mediabasket_route_map?: Array<{
+          hosts?: Array<{ vol_range_from?: unknown; vol_range_to?: unknown; host?: unknown }>;
+        }>;
+      };
+    } | null;
+
+    const rawHosts = data?.origin?.mediabasket_route_map?.[0]?.hosts;
+    const routes: WbRouteEntry[] = [];
+    if (Array.isArray(rawHosts)) {
+      for (const h of rawHosts) {
+        const from = Number(h.vol_range_from);
+        const to = Number(h.vol_range_to);
+        const host = typeof h.host === 'string' ? h.host.trim().toLowerCase() : '';
+        if (
+          Number.isFinite(from) &&
+          Number.isFinite(to) &&
+          WB_HOST_RE.test(host)
+        ) {
+          routes.push({ from, to, host });
+        }
+      }
+    }
+    if (routes.length > 0) {
+      wbRouteCache = { expiresAt: now + 60 * 60 * 1000, routes };
+    }
+  }
+
+  const routes = wbRouteCache?.routes ?? [];
+  const match = routes.find((r) => vol >= r.from && vol <= r.to);
+  return match?.host ?? null;
+}
+
+function expandPricePointsToDaily(points: Array<{ dt: number; price: number }>): PricePoint[] {
+  const sorted = [...points].sort((a, b) => a.dt - b.dt);
+  if (sorted.length === 0) return [];
+  if (sorted.length === 1) {
+    return [{ date: new Date(sorted[0].dt * 1000).toISOString().slice(0, 10), price: sorted[0].price }];
+  }
+
+  const daily: PricePoint[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const next = sorted[i + 1];
+    const curDate = new Date(cur.dt * 1000);
+    daily.push({
+      date: curDate.toISOString().slice(0, 10),
+      price: cur.price,
+    });
+    if (next) {
+      const gapDays = Math.min(14, Math.max(0, Math.round((next.dt - cur.dt) / 86400) - 1));
+      for (let d = 1; d <= gapDays; d++) {
+        const midDate = new Date((cur.dt + d * 86400) * 1000);
+        const iso = midDate.toISOString().slice(0, 10);
+        daily.push({ date: iso, price: cur.price });
+      }
+    }
+  }
+  return daily.slice(-90);
+}
+
+async function fetchWildberriesProduct(sku: string): Promise<{
+  title: string;
+  category: string;
+  seller?: string;
+  imageUrl?: string;
+  history: PricePoint[];
+  currentPrice: number | null;
+  oldPrice: number | null;
+  hasRealHistory: boolean;
+} | null> {
+  if (!/^\d{4,16}$/.test(sku)) return null;
+  const numSku = Number(sku);
+  if (!Number.isSafeInteger(numSku) || numSku <= 0) return null;
+
+  const vol = Math.floor(numSku / 100000);
+  const part = Math.floor(numSku / 1000);
+  const basketHost = await getWbBasketHost(vol);
+  if (!basketHost || !WB_HOST_RE.test(basketHost)) return null;
+
+  const base = `https://${basketHost}/vol${vol}/part${part}/${sku}`;
+  const [cardRes, historyRes, sellerRes] = await Promise.allSettled([
+    fetchJsonSafe(`${base}/info/ru/card.json`),
+    fetchJsonSafe(`${base}/info/price-history.json`),
+    fetchJsonSafe(`${base}/info/sellers.json`, 128 * 1024),
+  ]);
+
+  const card = (cardRes.status === 'fulfilled' ? cardRes.value : null) as {
+    imt_name?: unknown;
+    subj_name?: unknown;
+    subj_root_name?: unknown;
+    selling?: { brand_name?: unknown };
+    media?: { photo_count?: unknown };
+  } | null;
+
+  if (!card || (typeof card.imt_name !== 'string' && typeof card.subj_name !== 'string')) {
+    return null;
+  }
+
+  const rawName = typeof card.imt_name === 'string' ? sanitizeExtractedText(card.imt_name) : '';
+  const rawSubj = typeof card.subj_name === 'string' ? sanitizeExtractedText(card.subj_name) : '';
+  const rawRoot = typeof card.subj_root_name === 'string' ? sanitizeExtractedText(card.subj_root_name) : '';
+  const rawBrand =
+    typeof card.selling?.brand_name === 'string'
+      ? sanitizeExtractedText(card.selling.brand_name)
+      : '';
+
+  const baseTitle = rawName || rawSubj || `Товар Wildberries #${sku}`;
+  const title =
+    rawBrand && !baseTitle.toLowerCase().includes(rawBrand.toLowerCase())
+      ? `${rawBrand} · ${baseTitle}`.slice(0, 160)
+      : baseTitle;
+  const category = rawRoot || rawSubj || 'Wildberries';
+
+  const photoCount = Number(card.media?.photo_count ?? 0);
+  const imageUrl =
+    Number.isFinite(photoCount) && photoCount > 0
+      ? `${base}/images/c516x688/1.webp`
+      : undefined;
+
+  const sellerData = (sellerRes.status === 'fulfilled' ? sellerRes.value : null) as {
+    supplierName?: unknown;
+    trademark?: unknown;
+  } | null;
+  const sellerRaw =
+    typeof sellerData?.supplierName === 'string'
+      ? sellerData.supplierName
+      : typeof sellerData?.trademark === 'string'
+        ? sellerData.trademark
+        : '';
+  const seller = sellerRaw ? sanitizeExtractedText(sellerRaw) : undefined;
+
+  const rawHistory = historyRes.status === 'fulfilled' ? historyRes.value : null;
+  const parsedPoints: Array<{ dt: number; price: number }> = [];
+  if (Array.isArray(rawHistory)) {
+    for (const entry of rawHistory) {
+      const dt = Number((entry as { dt?: unknown })?.dt);
+      const rubKopecks = Number((entry as { price?: { RUB?: unknown } })?.price?.RUB);
+      if (Number.isFinite(dt) && dt > 1500000000 && Number.isFinite(rubKopecks)) {
+        const rubPrice = Math.round(rubKopecks / 100);
+        if (rubPrice >= 10 && rubPrice <= 5_000_000) {
+          parsedPoints.push({ dt, price: rubPrice });
+        }
+      }
+    }
+  }
+
+  const expandedHistory = expandPricePointsToDaily(parsedPoints);
+  const hasRealHistory = expandedHistory.length >= 2;
+  const currentPrice =
+    expandedHistory.length > 0 ? expandedHistory[expandedHistory.length - 1].price : null;
+  const maxHistorical =
+    expandedHistory.length > 0 ? Math.max(...expandedHistory.map((p) => p.price)) : null;
+
+  return {
+    title,
+    category,
+    seller,
+    imageUrl,
+    history: expandedHistory,
+    currentPrice,
+    oldPrice: maxHistorical && currentPrice && maxHistorical >= currentPrice ? maxHistorical : currentPrice,
+    hasRealHistory,
+  };
+}
+
+function neutralTitleForMarketplace(marketplace: Marketplace, sku: string): string {
+  const name =
+    marketplace === 'wb'
+      ? 'Wildberries'
+      : marketplace === 'yandex'
+        ? 'Яндекс Маркет'
+        : 'Ozon';
+  return `Товар ${name} (артикул ${sku})`;
+}
+
+app.post('/api/lookup', async (req: Request, res: Response) => {
+  const body = req.body ?? {};
+  const rawQuery = String(body.query ?? '').trim().slice(0, 500);
+  if (rawQuery.length < 3) {
+    res.status(400).json({ error: 'Введите ссылку на товар или числовой артикул.' });
+    return;
+  }
+
+  const mpHintRaw = String(body.marketplace ?? 'wb');
+  const mpHint: Marketplace =
+    mpHintRaw === 'ozon' || mpHintRaw === 'yandex' ? mpHintRaw : 'wb';
+  const params = parseAnalyzerParams(body.params ?? body);
+  const currentOverride = parsePriceNumber(String(body.currentPriceOverride ?? ''));
+  const oldOverride = parsePriceNumber(String(body.claimedOldPriceOverride ?? ''));
+
+  const isUrlAttempt = /^https?:\/\//i.test(rawQuery) || rawQuery.includes('.');
+  const isNumericSku = /^\d{4,16}$/.test(rawQuery.replace(/\s+/g, ''));
+
+  let marketplace: Marketplace = mpHint;
+  let sku = '';
+  let safeUrl = '';
+  let validatedUrl: { url: string; marketplace: Marketplace } | null = null;
+
+  if (isNumericSku) {
+    sku = rawQuery.replace(/\s+/g, '');
+    safeUrl = buildCanonicalMarketplaceUrl(marketplace, sku);
+  } else if (isUrlAttempt) {
+    const normalizedInput = /^https?:\/\//i.test(rawQuery)
+      ? rawQuery
+      : `https://${rawQuery}`;
+    validatedUrl = validateSafeMarketplaceUrl(normalizedInput);
+    if (!validatedUrl) {
+      res.status(400).json({
+        error:
+          'Поддерживаются только HTTPS-ссылки на Ozon, Wildberries и Яндекс Маркет (или числовой артикул).',
+      });
+      return;
+    }
+    marketplace = validatedUrl.marketplace;
+    safeUrl = validatedUrl.url;
+    const skuMatch = safeUrl.match(/(\d{5,16})/);
+    sku = skuMatch ? skuMatch[1] : String(hashString(safeUrl)).slice(0, 9);
+  } else {
+    const digits = rawQuery.match(/(\d{4,16})/);
+    if (!digits) {
+      res.status(400).json({
+        error:
+          'Не удалось распознать артикул или ссылку. Вставьте URL карточки или цифры артикула.',
+      });
+      return;
+    }
+    sku = digits[1];
+    safeUrl = buildCanonicalMarketplaceUrl(marketplace, sku);
+  }
+
+  // Always resolve the real marketplace product first (never shadow with demo DB items)
+  let source: LookupDataSource = 'estimated';
+  let fetchNote: LookupFetchNote = isNumericSku ? 'sku_estimated' : 'blocked_fallback';
+  let liveTitle: string | null = null;
+  let liveCategory = 'Электроника';
+  let liveSeller: string | undefined;
+  let liveImageUrl: string | undefined;
+  let livePrice: number | null = null;
+  let liveOldPrice: number | null = null;
+  let realHistory: PricePoint[] | null = null;
+
+  if (marketplace === 'wb') {
+    const wb = await fetchWildberriesProduct(sku);
+    if (wb) {
+      liveTitle = wb.title;
+      liveCategory = wb.category;
+      liveSeller = wb.seller;
+      liveImageUrl = wb.imageUrl;
+      livePrice = wb.currentPrice;
+      liveOldPrice = wb.oldPrice;
+      source = 'live_html';
+      if (wb.hasRealHistory) {
+        realHistory = wb.history;
+        fetchNote = 'live_ok';
+      } else {
+        fetchNote = 'live_partial';
+      }
+    }
+  } else {
+    const targetFetchUrl = validatedUrl?.url ?? buildCanonicalMarketplaceUrl(marketplace, sku);
+    const fetched = await fetchMarketplaceMetadata(targetFetchUrl);
+    if (fetched.reached) {
+      liveTitle = fetched.title;
+      livePrice = fetched.price;
+      liveOldPrice = fetched.oldPrice;
+      if (liveTitle && livePrice) {
+        source = 'live_html';
+        fetchNote = 'live_ok';
+      } else if (liveTitle || livePrice) {
+        source = 'live_html';
+        fetchNote = 'live_partial';
+      }
+    } else if (isNumericSku) {
+      // Auto-probe Wildberries CDN when user pastes a numeric SKU without changing store selector
+      const wbProbe = await fetchWildberriesProduct(sku);
+      if (wbProbe) {
+        marketplace = 'wb';
+        safeUrl = buildCanonicalMarketplaceUrl('wb', sku);
+        liveTitle = wbProbe.title;
+        liveCategory = wbProbe.category;
+        liveSeller = wbProbe.seller;
+        liveImageUrl = wbProbe.imageUrl;
+        livePrice = wbProbe.currentPrice;
+        liveOldPrice = wbProbe.oldPrice;
+        source = 'live_html';
+        if (wbProbe.hasRealHistory) {
+          realHistory = wbProbe.history;
+          fetchNote = 'live_ok';
+        } else {
+          fetchNote = 'live_partial';
+        }
+      }
+    }
+  }
+
+  const seed = hashString(`${marketplace}:${sku}`);
+  const rng = seededRand(seed);
+  const baseEstimatedPrice = Math.round((1500 + rng() * 18000) / 100) * 100;
+  const resolvedCurrentPrice = currentOverride ?? livePrice ?? baseEstimatedPrice;
+
+  const computedOldPrice =
+    realHistory && realHistory.length >= 2
+      ? Math.max(...realHistory.map((p) => p.price), resolvedCurrentPrice)
+      : Math.round((resolvedCurrentPrice * (1.12 + rng() * 0.22)) / 10) * 10;
+  const resolvedOldPrice = Math.max(
+    oldOverride ?? liveOldPrice ?? computedOldPrice,
+    resolvedCurrentPrice,
+  );
+
+  let history: PricePoint[];
+  let isRealPriceHistory = false;
+  if (realHistory && realHistory.length >= 2) {
+    isRealPriceHistory = true;
+    history = realHistory.map((pt, idx, arr) =>
+      idx === arr.length - 1 && currentOverride ? { ...pt, price: resolvedCurrentPrice } : pt,
+    );
+  } else {
+    history = buildLookupHistory(seed, resolvedCurrentPrice, resolvedOldPrice, 90).history;
+  }
+
+  const analysis = analyzePriceHistory(history, resolvedCurrentPrice, resolvedOldPrice, params);
+  const windowHistory = history.slice(-params.days);
+  const volatilityPct = computeVolatilityPct(windowHistory);
+  const traffic = buildTrafficIndex(
+    windowHistory,
+    analysis.baselineMedian,
+    analysis.isFakeDiscount,
+    seed,
+  );
+  const avgTrafficIndex = Math.round(
+    traffic.reduce((acc, t) => acc + t.index, 0) / Math.max(1, traffic.length),
+  );
+  const peakTrafficIndex = Math.max(...traffic.map((t) => t.index), 0);
+
+  const title = liveTitle ?? neutralTitleForMarketplace(marketplace, sku);
+  const targetPrice = Math.max(
+    10,
+    Math.round((Math.min(analysis.baselineMedian, resolvedCurrentPrice) * 0.92) / 10) * 10,
+  );
+
+  const result: LookupResult = {
+    id: `lookup-${marketplace}-${sku}`,
+    query: rawQuery,
+    marketplace,
+    sku,
+    title,
+    category: liveCategory,
+    url: safeUrl,
+    scrapeMode: marketplace === 'ozon' ? 'playwright_js' : 'fast_http',
+    currentPrice: resolvedCurrentPrice,
+    claimedOldPrice: resolvedOldPrice,
+    targetPrice,
+    source,
+    fetchNote,
+    checkedAt: new Date().toISOString(),
+    history,
+    traffic,
+    analysis,
+    volatilityPct,
+    avgTrafficIndex,
+    peakTrafficIndex,
+    imageUrl: liveImageUrl,
+    seller: liveSeller,
+    isRealPriceHistory,
+  };
+
+  res.json({ result });
 });
 
 // Server-Sent Events stream

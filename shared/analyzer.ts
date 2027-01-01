@@ -241,3 +241,43 @@ function clamp(v: number, min: number, max: number): number {
 function formatNum(value: number): string {
   return Math.round(value).toLocaleString('ru-RU');
 }
+
+/**
+ * Computes normalized price volatility (coefficient of variation in %).
+ */
+export function computeVolatilityPct(history: PricePoint[]): number {
+  if (history.length < 2) return 0;
+  const prices = history.map((p) => p.price);
+  const mean = prices.reduce((a, b) => a + b, 0) / prices.length;
+  if (mean <= 0) return 0;
+  const sd = stdDev(prices, mean);
+  return round1((sd / mean) * 100);
+}
+
+/**
+ * Derives a deterministic 0..100 estimated demand/traffic interest curve
+ * aligned with price drops and pre-promo spikes.
+ */
+export function buildTrafficIndex(
+  history: PricePoint[],
+  baselineMedian: number,
+  isFakeDiscount: boolean,
+  seed: number,
+): { date: string; index: number }[] {
+  const safeBase = Math.max(1, baselineMedian);
+  return history.map((pt, i) => {
+    const wave = Math.sin((i / 7) + seed * 0.37) * 9;
+    const priceGap = (safeBase - pt.price) / safeBase; // positive when cheaper
+    const dropBoost = priceGap > 0 ? Math.min(34, priceGap * 190) : 0;
+    const isPromoTail = i >= history.length - 14;
+    const fakePromoBurst =
+      isFakeDiscount && isPromoTail
+        ? 18 + Math.sin(((i - (history.length - 14)) / 14) * Math.PI) * 20
+        : 0;
+    const raw = 44 + wave + dropBoost + fakePromoBurst;
+    return {
+      date: pt.date,
+      index: Math.round(clamp(raw, 12, 99)),
+    };
+  });
+}

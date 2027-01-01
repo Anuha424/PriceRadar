@@ -111,6 +111,44 @@ export interface BlueprintFile {
   content: string;
 }
 
+export interface TrafficPoint {
+  date: string; // YYYY-MM-DD
+  index: number; // 0..100 normalized buyer demand / traffic index
+}
+
+export type LookupDataSource = 'live_html' | 'estimated';
+export type LookupFetchNote =
+  | 'live_ok'
+  | 'live_partial'
+  | 'blocked_fallback'
+  | 'sku_estimated';
+
+export interface LookupResult {
+  id: string;
+  query: string;
+  marketplace: Marketplace;
+  sku: string;
+  title: string;
+  category: string;
+  url: string;
+  scrapeMode: ScrapeMode;
+  currentPrice: number;
+  claimedOldPrice: number;
+  targetPrice: number;
+  source: LookupDataSource;
+  fetchNote: LookupFetchNote;
+  checkedAt: string;
+  history: PricePoint[];
+  traffic: TrafficPoint[];
+  analysis: PriceAnalysis;
+  volatilityPct: number;
+  avgTrafficIndex: number;
+  peakTrafficIndex: number;
+  imageUrl?: string;
+  seller?: string;
+  isRealPriceHistory?: boolean;
+}
+
 export const MARKETPLACE_META: Record<
   Marketplace,
   { name: string; short: string; domain: string; accent: string }
